@@ -729,21 +729,34 @@
       }
     };
 
-    // ទាញយក GramJS តាម esm.sh ជាមួយ Node polyfills សម្រាប់ Browser
-    let tgLibCache = null;
-    async function getGramJS() {
-      if (tgLibCache) return tgLibCache;
-      const mod = await import("https://esm.sh/telegram@2.26.22?bundle");
+    // Preload GramJS ភ្លាមពេលបើកទំព័រ (ជាមួយ Timeout ការពារកុំឱ្យគាំង)
+    const gramJsPromise = import("https://esm.sh/telegram@2.26.22?bundle").then(async (mod) => {
       const resolved = mod.default && mod.default.TelegramClient ? mod.default : mod;
       const sessionsMod = resolved.sessions || (await import("https://esm.sh/telegram@2.26.22/sessions?bundle"));
       const resolvedSessions = sessionsMod.default && sessionsMod.default.StringSession ? sessionsMod.default : sessionsMod;
-
-      tgLibCache = {
+      return {
         Api: resolved.Api,
         TelegramClient: resolved.TelegramClient,
         StringSession: resolvedSessions.StringSession
       };
-      return tgLibCache;
+    });
+
+    async function getGramJS() {
+      return await Promise.race([
+        gramJsPromise,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("CDN load timeout. សូម Refresh ទំព័រម្តងទៀត។")), 15000)
+        )
+      ]);
+    }
+
+    function withTimeout(promise, ms, label) {
+      return Promise.race([
+        promise,
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(`${label} timeout (${ms / 1000}s). សូមព្យាយាមម្តងទៀត។`)), ms)
+        )
+      ]);
     }
 
     const BACKEND_URL = "";
@@ -753,7 +766,7 @@
 
     async function ensureConfig() {
       if (tgConfig) return tgConfig;
-      const res = await fetch(`${BACKEND_URL}/api/config`);
+      const res = await withTimeout(fetch(`${BACKEND_URL}/api/config`), 10000, "Server config");
       const data = await res.json();
       if (!data.success) throw new Error(data.error || "Failed to load Telegram API config");
       tgConfig = { apiId: Number(data.apiId), apiHash: String(data.apiHash) };
@@ -825,14 +838,15 @@
         }
 
         tgClient = new TelegramClient(new StringSession(""), cfg.apiId, cfg.apiHash, {
-          connectionRetries: 5,
+          connectionRetries: 2,
           useWSS: true
         });
-        await tgClient.connect();
+        await withTimeout(tgClient.connect(), 15000, "Telegram connect");
 
-        const sent = await tgClient.sendCode(
-          { apiId: cfg.apiId, apiHash: cfg.apiHash },
-          phoneClean
+        const sent = await withTimeout(
+          tgClient.sendCode({ apiId: cfg.apiId, apiHash: cfg.apiHash }, phoneClean),
+          15000,
+          "Send code"
         );
         currentPhoneCodeHash = sent.phoneCodeHash;
 
