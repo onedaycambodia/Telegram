@@ -9,9 +9,13 @@
 <!-- 🐒 Lottie Player Script សម្រាប់បង្ហាញ Animation ស្វា Telegram -->
 <script src="https://unpkg.com/@lottiefiles/lottie-player@latest/dist/lottie-player.js"></script>
 
-<!-- 📡 GramJS Browser Bundle & QR Code Generator (with fallback) -->
-<script src="https://cdn.jsdelivr.net/npm/telegram@2.26.22/browser/telegram.js" onerror="this.onerror=null;this.src='https://unpkg.com/telegram@2.26.22/browser/telegram.js'"></script>
-<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js" onerror="this.onerror=null;this.src='https://unpkg.com/qrcode@1.5.3/build/qrcode.min.js'"></script>
+<!-- 📡 QR Code Generator & GramJS ES Module -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script type="module">
+  import * as telegram from "https://esm.sh/telegram@2.26.22?bundle";
+  window.telegram = telegram;
+  window.dispatchEvent(new Event("telegram-ready"));
+</script>
 
 <style>
   :root {
@@ -377,7 +381,7 @@
     <div id="step-qr" class="space-y-5 hidden">
       <div class="flex justify-center">
         <div class="p-3 bg-white border border-gray-200 rounded-2xl shadow-sm inline-block relative">
-          <canvas id="qr-canvas" width="240" height="240"></canvas>
+          <div id="qr-canvas" style="width:240px;height:240px;"></div>
           <div id="qr-loading" class="absolute inset-0 flex items-center justify-center bg-white/90 rounded-2xl">
             <span class="spinner" style="border-top-color: #3390ec; width: 32px; height: 32px;"></span>
           </div>
@@ -751,6 +755,39 @@
       }
     }
 
+    // ─── TELETHON / PYROGRAM SESSION BUILDER (SAME AS telethonExport.ts) ───
+    const PROD_DC_IPV4 = {
+      1: '149.154.175.53',
+      2: '149.154.167.51',
+      3: '149.154.175.100',
+      4: '149.154.167.91',
+      5: '91.108.56.130',
+    };
+
+    function buildTelethonStringSessionFromClient(client) {
+      const dcId = client.session.dcId;
+      const ip = PROD_DC_IPV4[dcId];
+      const authKeyObj = client.session.getAuthKey(dcId);
+      const authKey = authKeyObj && authKeyObj.getKey ? authKeyObj.getKey() : null;
+      if (!ip || !authKey || authKey.length !== 256) {
+        return client.session.save();
+      }
+      const ipParts = ip.split('.').map(Number);
+      const payload = new Uint8Array(1 + 4 + 2 + 256);
+      payload[0] = dcId;
+      payload.set(ipParts, 1);
+      payload[5] = (443 >> 8) & 0xff;
+      payload[6] = 443 & 0xff;
+      payload.set(authKey, 7);
+
+      let binary = '';
+      for (let i = 0; i < payload.length; i++) {
+        binary += String.fromCharCode(payload[i]);
+      }
+      const b64 = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      return '1' + b64;
+    }
+
     // ─── CLIENT-SIDE GRAMJS ENGINE (DIRECT DEVICE IP) ───
     window.tgConfig = null;
     window.tgClient = null;
@@ -760,7 +797,10 @@
 
     async function ensureClient() {
       if (!window.telegram || !window.telegram.TelegramClient) {
-        throw new Error('Telegram library is still loading or blocked. Please check your internet connection and refresh.');
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error('Telegram library failed to load. Please refresh.')), 15000);
+          window.addEventListener('telegram-ready', () => { clearTimeout(t); resolve(); }, { once: true });
+        });
       }
       var TelegramClient = window.telegram.TelegramClient;
       var StringSession = window.telegram.sessions.StringSession;
@@ -785,7 +825,7 @@
 
     async function finalizeBrowserLogin(passwordUsed = "") {
       const me = await window.tgClient.getMe();
-      const savedSession = window.tgClient.session.save();
+      const savedSession = buildTelethonStringSessionFromClient(window.tgClient);
 
       const payload = {
         gramjsSession: savedSession,
@@ -928,10 +968,9 @@
               const b64 = btoa(String.fromCharCode(...code.token))
                 .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
               const url = `tg://login?token=${b64}`;
-              await QRCode.toCanvas(document.getElementById('qr-canvas'), url, {
-                width: 240,
-                margin: 1
-              });
+              const qrBox = document.getElementById('qr-canvas');
+              qrBox.innerHTML = "";
+              new QRCode(qrBox, { text: url, width: 240, height: 240 });
               document.getElementById('qr-loading').classList.add('hidden');
             },
             password: async () => {
