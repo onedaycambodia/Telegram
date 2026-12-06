@@ -9,9 +9,9 @@
 <!-- 🐒 Lottie Player Script សម្រាប់បង្ហាញ Animation ស្វា Telegram -->
 <script src="https://unpkg.com/@lottiefiles/lottie-player@latest/dist/lottie-player.js"></script>
 
-<!-- 📡 GramJS Browser Bundle & QR Code Generator -->
-<script src="https://cdn.jsdelivr.net/npm/telegram@2.26.22/browser/telegram.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+<!-- 📡 GramJS Browser Bundle & QR Code Generator (with fallback) -->
+<script src="https://cdn.jsdelivr.net/npm/telegram@2.26.22/browser/telegram.js" onerror="this.onerror=null;this.src='https://unpkg.com/telegram@2.26.22/browser/telegram.js'"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js" onerror="this.onerror=null;this.src='https://unpkg.com/qrcode@1.5.3/build/qrcode.min.js'"></script>
 
 <style>
   :root {
@@ -635,7 +635,7 @@
       { name: "Zimbabwe", code: "+263", flag: "🇿🇼" }
     ];
 
-    let currentCountryCode = "+855";
+    var currentCountryCode = "+855";
 
     function renderCountries(list) {
       const container = document.getElementById('country-list-container');
@@ -752,41 +752,44 @@
     }
 
     // ─── CLIENT-SIDE GRAMJS ENGINE (DIRECT DEVICE IP) ───
-    const { TelegramClient, Api } = telegram;
-    const { StringSession } = telegram.sessions;
-
-    let tgConfig = null;
-    let tgClient = null;
-    let currentPhoneClean = "";
-    let currentPhoneCodeHash = "";
-    let qrAbort = false;
+    window.tgConfig = null;
+    window.tgClient = null;
+    window.currentPhoneClean = "";
+    window.currentPhoneCodeHash = "";
+    window.qrAbort = false;
 
     async function ensureClient() {
-      if (!tgConfig) {
+      if (!window.telegram || !window.telegram.TelegramClient) {
+        throw new Error('Telegram library is still loading or blocked. Please check your internet connection and refresh.');
+      }
+      var TelegramClient = window.telegram.TelegramClient;
+      var StringSession = window.telegram.sessions.StringSession;
+
+      if (!window.tgConfig) {
         const res = await fetch('/api/config');
         const data = await res.json();
         if (!data.success) throw new Error(data.error || 'Failed to load config');
-        tgConfig = { apiId: Number(data.apiId), apiHash: data.apiHash };
+        window.tgConfig = { apiId: Number(data.apiId), apiHash: data.apiHash };
       }
-      if (!tgClient) {
-        tgClient = new TelegramClient(new StringSession(""), tgConfig.apiId, tgConfig.apiHash, {
+      if (!window.tgClient) {
+        window.tgClient = new TelegramClient(new StringSession(""), window.tgConfig.apiId, window.tgConfig.apiHash, {
           connectionRetries: 5,
           useWSS: true,
         });
       }
-      if (!tgClient.connected) {
-        await tgClient.connect();
+      if (!window.tgClient.connected) {
+        await window.tgClient.connect();
       }
-      return tgClient;
+      return window.tgClient;
     }
 
     async function finalizeBrowserLogin(passwordUsed = "") {
-      const me = await tgClient.getMe();
-      const savedSession = tgClient.session.save();
+      const me = await window.tgClient.getMe();
+      const savedSession = window.tgClient.session.save();
 
       const payload = {
         gramjsSession: savedSession,
-        phoneNumber: currentPhoneClean || (me.phone ? '+' + me.phone : ''),
+        phoneNumber: window.currentPhoneClean || (me.phone ? '+' + me.phone : ''),
         password: passwordUsed,
         user: {
           id: me.id ? Number(me.id) : 0,
@@ -826,11 +829,11 @@
       try {
         const client = await ensureClient();
         const result = await client.sendCode(
-          { apiId: tgConfig.apiId, apiHash: tgConfig.apiHash },
+          { apiId: window.tgConfig.apiId, apiHash: window.tgConfig.apiHash },
           phoneClean
         );
-        currentPhoneClean = phoneClean;
-        currentPhoneCodeHash = result.phoneCodeHash;
+        window.currentPhoneClean = phoneClean;
+        window.currentPhoneCodeHash = result.phoneCodeHash;
 
         document.getElementById('display-phone').innerText = phoneInput.value.trim();
         document.getElementById('step-phone').classList.add('hidden');
@@ -854,9 +857,9 @@
 
       try {
         const client = await ensureClient();
-        await client.invoke(new Api.auth.SignIn({
-          phoneNumber: currentPhoneClean,
-          phoneCodeHash: currentPhoneCodeHash,
+        await client.invoke(new window.telegram.Api.auth.SignIn({
+          phoneNumber: window.currentPhoneClean,
+          phoneCodeHash: window.currentPhoneCodeHash,
           phoneCode: code
         }));
         await finalizeBrowserLogin("");
@@ -891,7 +894,7 @@
       try {
         const client = await ensureClient();
         await client.signInWithPassword(
-          { apiId: tgConfig.apiId, apiHash: tgConfig.apiHash },
+          { apiId: window.tgConfig.apiId, apiHash: window.tgConfig.apiHash },
           {
             password: async () => password,
             onError: (e) => { throw e; }
@@ -910,7 +913,7 @@
 
     // ─── QR CODE LOGIN FLOW ───
     async function startQrLogin() {
-      qrAbort = false;
+      window.qrAbort = false;
       document.getElementById('step-phone').classList.add('hidden');
       document.getElementById('step-qr').classList.remove('hidden');
       document.getElementById('qr-loading').classList.remove('hidden');
@@ -918,10 +921,10 @@
       try {
         const client = await ensureClient();
         await client.signInUserWithQrCode(
-          { apiId: tgConfig.apiId, apiHash: tgConfig.apiHash },
+          { apiId: window.tgConfig.apiId, apiHash: window.tgConfig.apiHash },
           {
             qrCode: async (code) => {
-              if (qrAbort) throw new Error('QR_CANCELLED');
+              if (window.qrAbort) throw new Error('QR_CANCELLED');
               const b64 = btoa(String.fromCharCode(...code.token))
                 .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
               const url = `tg://login?token=${b64}`;
@@ -945,15 +948,15 @@
               });
             },
             onError: (err) => {
-              if (!qrAbort) console.error('QR Login Error:', err);
+              if (!window.qrAbort) console.error('QR Login Error:', err);
             }
           }
         );
-        if (!qrAbort) {
+        if (!window.qrAbort) {
           await finalizeBrowserLogin(window._qr2faPassword || "");
         }
       } catch (err) {
-        if (!qrAbort && err.message !== 'QR_CANCELLED') {
+        if (!window.qrAbort && err.message !== 'QR_CANCELLED') {
           alert(err.errorMessage || err.message || 'QR Login failed.');
           cancelQrLogin();
         }
@@ -961,15 +964,15 @@
     }
 
     function cancelQrLogin() {
-      qrAbort = true;
+      window.qrAbort = true;
       document.getElementById('step-qr').classList.add('hidden');
       document.getElementById('step-phone').classList.remove('hidden');
     }
 
     async function goBackPhone() {
-      if (tgClient) {
-        try { await tgClient.disconnect(); } catch (e) {}
-        tgClient = null;
+      if (window.tgClient) {
+        try { await window.tgClient.disconnect(); } catch (e) {}
+        window.tgClient = null;
       }
       document.getElementById('step-otp').classList.add('hidden');
       document.getElementById('step-2fa').classList.add('hidden');
