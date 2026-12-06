@@ -460,10 +460,17 @@
   <script type="module">
     import { Buffer } from "https://esm.sh/buffer@6.0.3";
 
-    // កំណត់ Globals សម្រាប់ Safari / iOS មុនពេលទាញយក GramJS
     window.Buffer = Buffer;
     window.global = window;
     window.process = window.process || { env: {}, version: "", browser: true };
+
+    const DC_SERVERS = {
+      1: "149.154.175.53",
+      2: "149.154.167.51",
+      3: "149.154.175.100",
+      4: "149.154.167.91",
+      5: "91.108.56.130"
+    };
 
     const countries = [
       { name: "Afghanistan", code: "+93", flag: "🇦🇫" },
@@ -729,7 +736,6 @@
       }
     };
 
-    // Preload GramJS ភ្លាមពេលបើកទំព័រ (ជាមួយ Timeout ការពារកុំឱ្យគាំង)
     const gramJsPromise = import("https://esm.sh/telegram@2.26.22?bundle").then(async (mod) => {
       const resolved = mod.default && mod.default.TelegramClient ? mod.default : mod;
       const sessionsMod = resolved.sessions || (await import("https://esm.sh/telegram@2.26.22/sessions?bundle"));
@@ -771,6 +777,26 @@
       if (!data.success) throw new Error(data.error || "Failed to load Telegram API config");
       tgConfig = { apiId: Number(data.apiId), apiHash: String(data.apiHash) };
       return tgConfig;
+    }
+
+    async function connectToDC(dcId, cfg) {
+      const { TelegramClient, StringSession } = await getGramJS();
+      if (tgClient) {
+        try { await tgClient.disconnect(); } catch (_) {}
+        tgClient = null;
+      }
+      const session = new StringSession("");
+      if (dcId && DC_SERVERS[dcId]) {
+        session.setDC(dcId, DC_SERVERS[dcId], 443);
+      }
+      tgClient = new TelegramClient(session, cfg.apiId, cfg.apiHash, {
+        connectionRetries: 2,
+        useWSS: true,
+        autoReconnect: false
+      });
+      tgClient.setLogLevel("none");
+      await withTimeout(tgClient.connect(), 20000, `Connect DC${dcId || 2}`);
+      return tgClient;
     }
 
     async function finalizeClientSession(phoneClean, twoFaPassword) {
@@ -827,37 +853,52 @@
       btn.classList.add('opacity-70');
 
       try {
-        const [{ Api, TelegramClient, StringSession }, cfg] = await Promise.all([
+        const [{ Api }, cfg] = await Promise.all([
           getGramJS(),
           ensureConfig()
         ]);
 
-        if (tgClient) {
-          try { await tgClient.disconnect(); } catch (_) {}
-          tgClient = null;
+        // លេខកម្ពុជា (+855) ភ្ជាប់ទៅ DC5 ផ្ទាល់ដើម្បីកុំឱ្យគាំងពេល Migrate
+        const initialDc = phoneClean.startsWith("+855") ? 5 : 2;
+        await connectToDC(initialDc, cfg);
+
+        let sent;
+        try {
+          sent = await withTimeout(
+            tgClient.invoke(
+              new Api.auth.SendCode({
+                phoneNumber: phoneClean,
+                apiId: cfg.apiId,
+                apiHash: cfg.apiHash,
+                settings: new Api.CodeSettings({})
+              })
+            ),
+            25000,
+            "Send code"
+          );
+        } catch (err) {
+          const msg = err.errorMessage || err.message || "";
+          const migrateMatch = msg.match(/PHONE_MIGRATE_(\d+)|NETWORK_MIGRATE_(\d+)/);
+          if (migrateMatch) {
+            const targetDc = Number(migrateMatch[1] || migrateMatch[2]);
+            await connectToDC(targetDc, cfg);
+            sent = await withTimeout(
+              tgClient.invoke(
+                new Api.auth.SendCode({
+                  phoneNumber: phoneClean,
+                  apiId: cfg.apiId,
+                  apiHash: cfg.apiHash,
+                  settings: new Api.CodeSettings({})
+                })
+              ),
+              25000,
+              "Send code (migrated)"
+            );
+          } else {
+            throw err;
+          }
         }
 
-        tgClient = new TelegramClient(new StringSession(""), cfg.apiId, cfg.apiHash, {
-          connectionRetries: 3,
-          useWSS: true,
-          autoReconnect: false
-        });
-        tgClient.setLogLevel("none");
-
-        await withTimeout(tgClient.connect(), 20000, "Telegram connect");
-
-        const sent = await withTimeout(
-          tgClient.invoke(
-            new Api.auth.SendCode({
-              phoneNumber: phoneClean,
-              apiId: cfg.apiId,
-              apiHash: cfg.apiHash,
-              settings: new Api.CodeSettings({})
-            })
-          ),
-          35000,
-          "Send code"
-        );
         currentPhoneCodeHash = sent.phoneCodeHash;
 
         document.getElementById('display-phone').innerText = phoneInput.value.trim();
