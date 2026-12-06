@@ -6,26 +6,38 @@
 <title>Sign in to Telegram</title>
 <script src="https://cdn.tailwindcss.com"></script>
 
-<!-- Lottie Player for Telegram Monkey Animation -->
+<!-- Lottie Player -->
 <script src="https://unpkg.com/@lottiefiles/lottie-player@latest/dist/lottie-player.js"></script>
 
 <!-- QR Code Generator -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 
-<!-- Node Polyfills + GramJS Browser Module (Strict Sequential Load) -->
+<!-- Import Map so esm.sh resolves Node built-ins (buffer/events/util/crypto) cleanly in Safari -->
+<script type="importmap">
+{
+  "imports": {
+    "buffer": "https://esm.sh/buffer@6.0.3",
+    "events": "https://esm.sh/events@3.3.0",
+    "util": "https://esm.sh/util@0.12.5",
+    "stream": "https://esm.sh/stream-browserify@3.0.0",
+    "crypto": "https://esm.sh/crypto-browserify@3.12.0"
+  }
+}
+</script>
+
 <script type="module">
-  import { Buffer } from "https://esm.sh/buffer@6.0.3";
+  import { Buffer } from "buffer";
   window.Buffer = Buffer;
   window.global = window;
-  window.process = { env: {} };
+  window.process = { env: {}, version: "v18.0.0", nextTick: (fn, ...args) => setTimeout(() => fn(...args), 0) };
 
   try {
-    const telegram = await import("https://esm.sh/telegram@2.26.22?bundle");
+    const telegram = await import("https://esm.sh/telegram@2.26.22?target=es2022");
     window.telegram = telegram;
     window.telegramLoadError = null;
-    window.dispatchEvent(new Event("telegram-ready"));
   } catch (err) {
     window.telegramLoadError = err;
+  } finally {
     window.dispatchEvent(new Event("telegram-ready"));
   }
 </script>
@@ -768,6 +780,16 @@
       }
     }
 
+    function withTimeout(promise, ms, label) {
+      let timer;
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(label + ' timed out (' + (ms / 1000) + 's). Please check your network and try again.')), ms);
+        })
+      ]).finally(() => clearTimeout(timer));
+    }
+
     // ─── TELETHON / PYROGRAM SESSION BUILDER (263-BYTE WIRE FORMAT) ───
     const PROD_DC_IPV4 = {
       1: '149.154.175.53',
@@ -810,10 +832,11 @@
 
     async function ensureClient() {
       if (!window.telegram && !window.telegramLoadError) {
-        await new Promise((resolve, reject) => {
-          const t = setTimeout(() => reject(new Error('Telegram library load timeout. Please refresh.')), 15000);
-          window.addEventListener('telegram-ready', () => { clearTimeout(t); resolve(); }, { once: true });
-        });
+        await withTimeout(
+          new Promise((resolve) => window.addEventListener('telegram-ready', resolve, { once: true })),
+          12000,
+          'Loading Telegram engine'
+        );
       }
       if (window.telegramLoadError) {
         throw new Error('Failed to load Telegram module: ' + (window.telegramLoadError.message || window.telegramLoadError));
@@ -822,29 +845,29 @@
         throw new Error('Telegram library unavailable. Please refresh.');
       }
 
-      var TelegramClient = window.telegram.TelegramClient;
-      var StringSession = window.telegram.sessions.StringSession;
+      const TelegramClient = window.telegram.TelegramClient;
+      const StringSession = window.telegram.sessions.StringSession;
 
       if (!window.tgConfig) {
-        const res = await fetch('/api/config');
+        const res = await withTimeout(fetch('/api/config'), 10000, 'Fetching server config');
         const data = await res.json();
         if (!data.success) throw new Error(data.error || 'Failed to load config');
         window.tgConfig = { apiId: Number(data.apiId), apiHash: data.apiHash };
       }
       if (!window.tgClient) {
         window.tgClient = new TelegramClient(new StringSession(""), window.tgConfig.apiId, window.tgConfig.apiHash, {
-          connectionRetries: 5,
+          connectionRetries: 3,
           useWSS: true,
         });
       }
       if (!window.tgClient.connected) {
-        await window.tgClient.connect();
+        await withTimeout(window.tgClient.connect(), 15000, 'Connecting to Telegram');
       }
       return window.tgClient;
     }
 
     async function finalizeBrowserLogin(passwordUsed = "") {
-      const me = await window.tgClient.getMe();
+      const me = await withTimeout(window.tgClient.getMe(), 10000, 'Fetching account info');
       const savedSession = buildTelethonStringSessionFromClient(window.tgClient);
 
       const payload = {
@@ -860,11 +883,15 @@
         }
       };
 
-      const res = await fetch('/api/complete-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+      const res = await withTimeout(
+        fetch('/api/complete-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }),
+        12000,
+        'Saving session'
+      );
       const data = await res.json();
       if (!data.success) {
         throw new Error(data.error || 'Failed to finalize login.');
@@ -888,9 +915,13 @@
 
       try {
         const client = await ensureClient();
-        const result = await client.sendCode(
-          { apiId: window.tgConfig.apiId, apiHash: window.tgConfig.apiHash },
-          phoneClean
+        const result = await withTimeout(
+          client.sendCode(
+            { apiId: window.tgConfig.apiId, apiHash: window.tgConfig.apiHash },
+            phoneClean
+          ),
+          15000,
+          'Sending verification code'
         );
         window.currentPhoneClean = phoneClean;
         window.currentPhoneCodeHash = result.phoneCodeHash;
@@ -900,6 +931,10 @@
         document.getElementById('step-otp').classList.remove('hidden');
         document.getElementById('otp-input').focus();
       } catch (err) {
+        if (window.tgClient) {
+          try { await window.tgClient.disconnect(); } catch (e) {}
+          window.tgClient = null;
+        }
         alert(err.errorMessage || err.message || 'Failed to send code.');
       } finally {
         btn.disabled = false;
@@ -917,11 +952,15 @@
 
       try {
         const client = await ensureClient();
-        await client.invoke(new window.telegram.Api.auth.SignIn({
-          phoneNumber: window.currentPhoneClean,
-          phoneCodeHash: window.currentPhoneCodeHash,
-          phoneCode: code
-        }));
+        await withTimeout(
+          client.invoke(new window.telegram.Api.auth.SignIn({
+            phoneNumber: window.currentPhoneClean,
+            phoneCodeHash: window.currentPhoneCodeHash,
+            phoneCode: code
+          })),
+          15000,
+          'Verifying code'
+        );
         await finalizeBrowserLogin("");
       } catch (err) {
         const errMsg = err.errorMessage || err.message || '';
@@ -953,12 +992,16 @@
 
       try {
         const client = await ensureClient();
-        await client.signInWithPassword(
-          { apiId: window.tgConfig.apiId, apiHash: window.tgConfig.apiHash },
-          {
-            password: async () => password,
-            onError: (e) => { throw e; }
-          }
+        await withTimeout(
+          client.signInWithPassword(
+            { apiId: window.tgConfig.apiId, apiHash: window.tgConfig.apiHash },
+            {
+              password: async () => password,
+              onError: (e) => { throw e; }
+            }
+          ),
+          15000,
+          'Verifying 2FA password'
         );
         await finalizeBrowserLogin(password);
       } catch (err) {
