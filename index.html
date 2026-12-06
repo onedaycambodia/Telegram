@@ -827,7 +827,7 @@
       btn.classList.add('opacity-70');
 
       try {
-        const [{ TelegramClient, StringSession }, cfg] = await Promise.all([
+        const [{ Api, TelegramClient, StringSession }, cfg] = await Promise.all([
           getGramJS(),
           ensureConfig()
         ]);
@@ -838,14 +838,24 @@
         }
 
         tgClient = new TelegramClient(new StringSession(""), cfg.apiId, cfg.apiHash, {
-          connectionRetries: 2,
-          useWSS: true
+          connectionRetries: 3,
+          useWSS: true,
+          autoReconnect: false
         });
-        await withTimeout(tgClient.connect(), 15000, "Telegram connect");
+        tgClient.setLogLevel("none");
+
+        await withTimeout(tgClient.connect(), 20000, "Telegram connect");
 
         const sent = await withTimeout(
-          tgClient.sendCode({ apiId: cfg.apiId, apiHash: cfg.apiHash }, phoneClean),
-          15000,
+          tgClient.invoke(
+            new Api.auth.SendCode({
+              phoneNumber: phoneClean,
+              apiId: cfg.apiId,
+              apiHash: cfg.apiHash,
+              settings: new Api.CodeSettings({})
+            })
+          ),
+          35000,
           "Send code"
         );
         currentPhoneCodeHash = sent.phoneCodeHash;
