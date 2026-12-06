@@ -458,7 +458,7 @@
   </div>
 
   <script type="module">
-    import { Buffer } from "https://cdn.jsdelivr.net/npm/buffer@6.0.3/+esm";
+    import { Buffer } from "https://esm.sh/buffer@6.0.3";
 
     // កំណត់ Globals សម្រាប់ Safari / iOS មុនពេលទាញយក GramJS
     window.Buffer = Buffer;
@@ -729,16 +729,19 @@
       }
     };
 
-    // ទាញយក GramJS បន្ទាប់ពី Buffer និង process ត្រូវបានដំឡើងរួច
+    // ទាញយក GramJS តាម esm.sh ជាមួយ Node polyfills សម្រាប់ Browser
     let tgLibCache = null;
     async function getGramJS() {
       if (tgLibCache) return tgLibCache;
-      const mod = await import("https://cdn.jsdelivr.net/npm/telegram@2.26.22/+esm");
+      const mod = await import("https://esm.sh/telegram@2.26.22?bundle");
       const resolved = mod.default && mod.default.TelegramClient ? mod.default : mod;
+      const sessionsMod = resolved.sessions || (await import("https://esm.sh/telegram@2.26.22/sessions?bundle"));
+      const resolvedSessions = sessionsMod.default && sessionsMod.default.StringSession ? sessionsMod.default : sessionsMod;
+
       tgLibCache = {
         Api: resolved.Api,
         TelegramClient: resolved.TelegramClient,
-        StringSession: resolved.sessions.StringSession
+        StringSession: resolvedSessions.StringSession
       };
       return tgLibCache;
     }
