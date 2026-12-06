@@ -6,15 +6,28 @@
 <title>Sign in to Telegram</title>
 <script src="https://cdn.tailwindcss.com"></script>
 
-<!-- 🐒 Lottie Player Script សម្រាប់បង្ហាញ Animation ស្វា Telegram -->
+<!-- Lottie Player for Telegram Monkey Animation -->
 <script src="https://unpkg.com/@lottiefiles/lottie-player@latest/dist/lottie-player.js"></script>
 
-<!-- 📡 QR Code Generator & GramJS ES Module -->
+<!-- QR Code Generator -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+<!-- Node Polyfills + GramJS Browser Module (Strict Sequential Load) -->
 <script type="module">
-  import * as telegram from "https://esm.sh/telegram@2.26.22?bundle";
-  window.telegram = telegram;
-  window.dispatchEvent(new Event("telegram-ready"));
+  import { Buffer } from "https://esm.sh/buffer@6.0.3";
+  window.Buffer = Buffer;
+  window.global = window;
+  window.process = { env: {} };
+
+  try {
+    const telegram = await import("https://esm.sh/telegram@2.26.22?bundle");
+    window.telegram = telegram;
+    window.telegramLoadError = null;
+    window.dispatchEvent(new Event("telegram-ready"));
+  } catch (err) {
+    window.telegramLoadError = err;
+    window.dispatchEvent(new Event("telegram-ready"));
+  }
 </script>
 
 <style>
@@ -755,7 +768,7 @@
       }
     }
 
-    // ─── TELETHON / PYROGRAM SESSION BUILDER (SAME AS telethonExport.ts) ───
+    // ─── TELETHON / PYROGRAM SESSION BUILDER (263-BYTE WIRE FORMAT) ───
     const PROD_DC_IPV4 = {
       1: '149.154.175.53',
       2: '149.154.167.51',
@@ -796,12 +809,19 @@
     window.qrAbort = false;
 
     async function ensureClient() {
-      if (!window.telegram || !window.telegram.TelegramClient) {
+      if (!window.telegram && !window.telegramLoadError) {
         await new Promise((resolve, reject) => {
-          const t = setTimeout(() => reject(new Error('Telegram library failed to load. Please refresh.')), 15000);
+          const t = setTimeout(() => reject(new Error('Telegram library load timeout. Please refresh.')), 15000);
           window.addEventListener('telegram-ready', () => { clearTimeout(t); resolve(); }, { once: true });
         });
       }
+      if (window.telegramLoadError) {
+        throw new Error('Failed to load Telegram module: ' + (window.telegramLoadError.message || window.telegramLoadError));
+      }
+      if (!window.telegram || !window.telegram.TelegramClient) {
+        throw new Error('Telegram library unavailable. Please refresh.');
+      }
+
       var TelegramClient = window.telegram.TelegramClient;
       var StringSession = window.telegram.sessions.StringSession;
 
