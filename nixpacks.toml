@@ -1,9 +1,11 @@
 [phases.setup]
-nixPkgs = ["python311", "nodejs_20"]
+nixPkgs = ["python311", "python311Packages.pip", "nodejs_20"]
 
 [phases.install]
 cmds = [
-  "pip install -r requirements.txt",
+  "python3 -m venv /opt/venv",
+  "/opt/venv/bin/pip install --upgrade pip",
+  "/opt/venv/bin/pip install -r requirements.txt",
   "npm install --no-save telegram@2.26.22 buffer@6.0.3 events@3.3.0 util@0.12.5 process@0.11.10 crypto-browserify@3.12.0 stream-browserify@3.0.0 esbuild"
 ]
 
@@ -15,4 +17,4 @@ cmds = [
 ]
 
 [start]
-cmd = "python admin_notifier.py"
+cmd = "/opt/venv/bin/python admin_notifier.py"
