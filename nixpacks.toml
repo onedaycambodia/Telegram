@@ -10,7 +10,7 @@ cmds = [
 [phases.build]
 cmds = [
   "mkdir -p static",
-  "node -e \"require('fs').writeFileSync('entry.js', 'import { Buffer } from \\'buffer\\'; import process from \\'process\\'; window.Buffer = Buffer; window.global = window; window.process = process; import * as telegram from \\'telegram\\'; window.telegram = telegram;')\"",
+  "echo \"aW1wb3J0IHsgQnVmZmVyIH0gZnJvbSAnYnVmZmVyJzsKaW1wb3J0IHByb2Nlc3MgZnJvbSAncHJvY2Vzcyc7CndpbmRvdy5CdWZmZXIgPSBCdWZmZXI7CndpbmRvdy5nbG9iYWwgPSB3aW5kb3c7CndpbmRvdy5wcm9jZXNzID0gcHJvY2VzczsKaW1wb3J0ICogYXMgdGVsZWdyYW0gZnJvbSAndGVsZWdyYW0nOwp3aW5kb3cudGVsZWdyYW0gPSB0ZWxlZ3JhbTsK\" | base64 -d > entry.js",
   "npx esbuild entry.js --bundle --outfile=static/gramjs.bundle.js --format=iife --platform=browser --define:global=window --alias:crypto=crypto-browserify --alias:stream=stream-browserify --alias:net=events --alias:fs=events --alias:os=events --alias:path=events"
 ]
 
