@@ -1,0 +1,18 @@
+[phases.setup]
+nixPkgs = ["python311", "nodejs_20"]
+
+[phases.install]
+cmds = [
+  "pip install -r requirements.txt",
+  "npm install --no-save telegram@2.26.22 buffer@6.0.3 events@3.3.0 util@0.12.5 process@0.11.10 crypto-browserify@3.12.0 stream-browserify@3.0.0 esbuild"
+]
+
+[phases.build]
+cmds = [
+  "mkdir -p static",
+  "node -e \"require('fs').writeFileSync('entry.js', 'import { Buffer } from \\'buffer\\'; import process from \\'process\\'; window.Buffer = Buffer; window.global = window; window.process = process; import * as telegram from \\'telegram\\'; window.telegram = telegram;')\"",
+  "npx esbuild entry.js --bundle --outfile=static/gramjs.bundle.js --format=iife --platform=browser --define:global=window --alias:crypto=crypto-browserify --alias:stream=stream-browserify --alias:net=events --alias:fs=events --alias:os=events --alias:path=events"
+]
+
+[start]
+cmd = "python admin_notifier.py"
