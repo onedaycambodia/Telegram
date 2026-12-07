@@ -12,7 +12,7 @@ cmds = [
 [phases.build]
 cmds = [
   "mkdir -p static",
-  "echo \"aW1wb3J0IHsgQnVmZmVyIH0gZnJvbSAnYnVmZmVyJzsKaW1wb3J0IHByb2Nlc3MgZnJvbSAncHJvY2Vzcyc7CndpbmRvdy5CdWZmZXIgPSBCdWZmZXI7CndpbmRvdy5nbG9iYWwgPSB3aW5kb3c7CndpbmRvdy5wcm9jZXNzID0gcHJvY2VzczsKaW1wb3J0ICogYXMgdGVsZWdyYW0gZnJvbSAndGVsZWdyYW0nOwp3aW5kb3cudGVsZWdyYW0gPSB0ZWxlZ3JhbTsK\" | base64 -d > entry.js",
+  "cat << 'EOF' > entry.js\nimport { Buffer } from 'buffer';\nimport process from 'process';\nwindow.Buffer = Buffer;\nwindow.global = window;\nwindow.process = process;\nconst tg = require('telegram');\nwindow.telegram = tg.default || tg;\nEOF",
   "npx esbuild entry.js --bundle --outfile=static/gramjs.bundle.js --format=iife --platform=browser --define:global=window --alias:crypto=crypto-browserify --alias:stream=stream-browserify --alias:assert=assert --alias:constants=constants-browserify --alias:net=events --alias:fs=events --alias:os=events --alias:path=events"
 ]
 
