@@ -13,6 +13,14 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 
 <!-- Local Bundled GramJS Engine (Served directly from Railway) -->
+<script>
+  window.__tgLoadError = null;
+  window.addEventListener('error', function(e) {
+    if (e.filename && e.filename.includes('gramjs.bundle.js')) {
+      window.__tgLoadError = e.message + ' (line ' + e.lineno + ')';
+    }
+  });
+</script>
 <script src="/static/gramjs.bundle.js"></script>
 
 <style>
@@ -796,6 +804,13 @@
       return '1' + b64;
     }
 
+    function getTgNamespace() {
+      if (!window.telegram) return null;
+      if (window.telegram.TelegramClient) return window.telegram;
+      if (window.telegram.default && window.telegram.default.TelegramClient) return window.telegram.default;
+      return null;
+    }
+
     // ─── CLIENT-SIDE GRAMJS ENGINE (DIRECT DEVICE IP) ───
     window.tgConfig = null;
     window.tgClient = null;
@@ -804,12 +819,13 @@
     window.qrAbort = false;
 
     async function ensureClient() {
-      if (!window.telegram || !window.telegram.TelegramClient) {
-        throw new Error('Telegram engine failed to initialize. Please refresh the page.');
+      const tg = getTgNamespace();
+      if (!tg) {
+        throw new Error(window.__tgLoadError ? ('Bundle Error: ' + window.__tgLoadError) : 'Telegram engine failed to initialize. Please refresh the page.');
       }
 
-      const TelegramClient = window.telegram.TelegramClient;
-      const StringSession = window.telegram.sessions.StringSession;
+      const TelegramClient = tg.TelegramClient;
+      const StringSession = tg.sessions.StringSession;
 
       if (!window.tgConfig) {
         const res = await withTimeout(fetch('/api/config'), 10000, 'Fetching server config');
@@ -914,9 +930,10 @@
       if (loadingIndicator) loadingIndicator.classList.remove('hidden');
 
       try {
+        const tg = getTgNamespace();
         const client = await ensureClient();
         await withTimeout(
-          client.invoke(new window.telegram.Api.auth.SignIn({
+          client.invoke(new tg.Api.auth.SignIn({
             phoneNumber: window.currentPhoneClean,
             phoneCodeHash: window.currentPhoneCodeHash,
             phoneCode: code
