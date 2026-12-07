@@ -837,6 +837,9 @@
         window.tgClient = new TelegramClient(new StringSession(""), window.tgConfig.apiId, window.tgConfig.apiHash, {
           connectionRetries: 3,
           useWSS: true,
+          deviceModel: " ",
+          systemVersion: " ",
+          appVersion: " ",
         });
       }
       if (!window.tgClient.connected) {
