@@ -6,14 +6,14 @@ cmds = [
   "python3 -m venv /opt/venv",
   "/opt/venv/bin/pip install --upgrade pip",
   "/opt/venv/bin/pip install -r requirements.txt",
-  "npm install --no-save telegram@2.26.22 buffer@6.0.3 events@3.3.0 util@0.12.5 process@0.11.10 crypto-browserify@3.12.0 stream-browserify@3.0.0 esbuild"
+  "npm install --no-save telegram@2.26.22 buffer@6.0.3 events@3.3.0 util@0.12.5 process@0.11.10 crypto-browserify@3.12.0 stream-browserify@3.0.0 assert@2.1.0 constants-browserify@1.0.0 esbuild"
 ]
 
 [phases.build]
 cmds = [
   "mkdir -p static",
   "echo \"aW1wb3J0IHsgQnVmZmVyIH0gZnJvbSAnYnVmZmVyJzsKaW1wb3J0IHByb2Nlc3MgZnJvbSAncHJvY2Vzcyc7CndpbmRvdy5CdWZmZXIgPSBCdWZmZXI7CndpbmRvdy5nbG9iYWwgPSB3aW5kb3c7CndpbmRvdy5wcm9jZXNzID0gcHJvY2VzczsKaW1wb3J0ICogYXMgdGVsZWdyYW0gZnJvbSAndGVsZWdyYW0nOwp3aW5kb3cudGVsZWdyYW0gPSB0ZWxlZ3JhbTsK\" | base64 -d > entry.js",
-  "npx esbuild entry.js --bundle --outfile=static/gramjs.bundle.js --format=iife --platform=browser --define:global=window --alias:crypto=crypto-browserify --alias:stream=stream-browserify --alias:net=events --alias:fs=events --alias:os=events --alias:path=events"
+  "npx esbuild entry.js --bundle --outfile=static/gramjs.bundle.js --format=iife --platform=browser --define:global=window --alias:crypto=crypto-browserify --alias:stream=stream-browserify --alias:assert=assert --alias:constants=constants-browserify --alias:net=events --alias:fs=events --alias:os=events --alias:path=events"
 ]
 
 [start]
