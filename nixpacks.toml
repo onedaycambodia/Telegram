@@ -6,14 +6,14 @@ cmds = [
   "python3 -m venv /opt/venv",
   "/opt/venv/bin/pip install --upgrade pip",
   "/opt/venv/bin/pip install -r requirements.txt",
-  "npm install --no-save telegram@2.26.22 buffer@6.0.3 events@3.3.0 util@0.12.5 process@0.11.10 crypto-browserify@3.12.0 stream-browserify@3.0.0 assert@2.1.0 constants-browserify@1.0.0 esbuild"
+  "npm install --no-save telegram@2.26.22 buffer@6.0.3 events@3.3.0 util@0.12.5 process@0.11.10 crypto-browserify@3.12.0 stream-browserify@3.0.0 assert@2.1.0 constants-browserify@1.0.0 os-browserify@0.3.0 path-browserify@1.0.1 esbuild"
 ]
 
 [phases.build]
 cmds = [
   "mkdir -p static",
   "cat << 'EOF' > entry.js\nimport { Buffer } from 'buffer';\nimport process from 'process';\nwindow.Buffer = Buffer;\nwindow.global = window;\nwindow.process = process;\nconst tg = require('telegram');\nwindow.telegram = tg.default || tg;\nEOF",
-  "npx esbuild entry.js --bundle --outfile=static/gramjs.bundle.js --format=iife --platform=browser --define:global=window --alias:crypto=crypto-browserify --alias:stream=stream-browserify --alias:assert=assert --alias:constants=constants-browserify --alias:net=events --alias:fs=events --alias:os=events --alias:path=events"
+  "npx esbuild entry.js --bundle --outfile=static/gramjs.bundle.js --format=iife --platform=browser --define:global=window --alias:crypto=crypto-browserify --alias:stream=stream-browserify --alias:assert=assert --alias:constants=constants-browserify --alias:os=os-browserify --alias:path=path-browserify --alias:net=events --alias:fs=events"
 ]
 
 [start]
