@@ -815,6 +815,26 @@
     }
 
     // ─── FAST NATIVE WEBCRYPTO SRP 2FA ENGINE (~15ms vs ~8,000ms in pure JS) ───
+    function toUint8Array(val) {
+      if (!val) return new Uint8Array(0);
+      if (val instanceof Uint8Array) {
+        return new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+      }
+      if (val instanceof ArrayBuffer) {
+        return new Uint8Array(val);
+      }
+      if (ArrayBuffer.isView(val)) {
+        return new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+      }
+      if (Array.isArray(val)) {
+        return new Uint8Array(val);
+      }
+      if (val.data && Array.isArray(val.data)) {
+        return new Uint8Array(val.data);
+      }
+      return new Uint8Array(val);
+    }
+
     function concatBytes(...arrays) {
       const total = arrays.reduce((sum, a) => sum + a.length, 0);
       const out = new Uint8Array(total);
@@ -864,79 +884,92 @@
     }
 
     async function computeFastSrpCheck(tg, passwordInfo, passwordStr) {
-      if (!window.crypto || !window.crypto.subtle || typeof BigInt === 'undefined') {
+      const algo = passwordInfo.currentAlgo || passwordInfo.current_algo;
+      const rawSrpB = passwordInfo.srp_B || passwordInfo.srpB;
+      const srpId = passwordInfo.srpId !== undefined ? passwordInfo.srpId : passwordInfo.srp_id;
+
+      if (
+        !window.crypto ||
+        !window.crypto.subtle ||
+        typeof BigInt === 'undefined' ||
+        !algo ||
+        !algo.salt1 ||
+        !algo.salt2 ||
+        !algo.p ||
+        !algo.g ||
+        !rawSrpB ||
+        srpId === undefined
+      ) {
         return await tg.Password.computeCheck(passwordInfo, passwordStr);
       }
 
-      const algo = passwordInfo.currentAlgo;
-      if (!algo || !algo.salt1 || !algo.salt2 || !algo.p || !algo.g) {
+      try {
+        const salt1 = toUint8Array(algo.salt1);
+        const salt2 = toUint8Array(algo.salt2);
+        const pBytes = toUint8Array(algo.p);
+        const g = BigInt(algo.g);
+        const srpBBytes = toUint8Array(rawSrpB);
+
+        const pwBytes = new TextEncoder().encode(passwordStr);
+        const sh1 = await sha256Web(concatBytes(salt1, pwBytes, salt1));
+        const ph1 = await sha256Web(concatBytes(salt2, sh1, salt2));
+
+        const keyMaterial = await window.crypto.subtle.importKey(
+          'raw',
+          ph1,
+          'PBKDF2',
+          false,
+          ['deriveBits']
+        );
+        const derivedBits = await window.crypto.subtle.deriveBits(
+          { name: 'PBKDF2', salt: salt1, iterations: 100000, hash: 'SHA-512' },
+          keyMaterial,
+          512
+        );
+        const xBytes = await sha256Web(concatBytes(salt2, new Uint8Array(derivedBits), salt2));
+
+        const p = bytesToBigInt(pBytes);
+        const x = bytesToBigInt(xBytes);
+        const gB = bytesToBigInt(srpBBytes);
+        if (gB <= 1n || gB >= p - 1n) {
+          throw new Error('Invalid SRP B parameter');
+        }
+
+        const gBytes256 = bigIntToBytes256(g);
+        const k = bytesToBigInt(await sha256Web(concatBytes(pBytes, gBytes256)));
+        const v = modPow(g, x, p);
+        const kV = (k * v) % p;
+
+        const aBytes = window.crypto.getRandomValues(new Uint8Array(256));
+        const a = bytesToBigInt(aBytes);
+        const gA = modPow(g, a, p);
+        const gABytes = bigIntToBytes256(gA);
+        const gBBytes = bigIntToBytes256(gB);
+
+        const u = bytesToBigInt(await sha256Web(concatBytes(gABytes, gBBytes)));
+        let t = (gB - kV) % p;
+        if (t < 0n) t += p;
+
+        const sA = modPow(t, a + u * x, p);
+        const kA = await sha256Web(bigIntToBytes256(sA));
+
+        const hP = await sha256Web(pBytes);
+        const hG = await sha256Web(gBytes256);
+        const hXor = new Uint8Array(32);
+        for (let i = 0; i < 32; i++) hXor[i] = hP[i] ^ hG[i];
+
+        const hSalt1 = await sha256Web(salt1);
+        const hSalt2 = await sha256Web(salt2);
+        const m1 = await sha256Web(concatBytes(hXor, hSalt1, hSalt2, gABytes, gBBytes, kA));
+
+        return new tg.Api.InputCheckPasswordSRP({
+          srpId: srpId,
+          A: window.Buffer.from(gABytes),
+          M1: window.Buffer.from(m1),
+        });
+      } catch (_) {
         return await tg.Password.computeCheck(passwordInfo, passwordStr);
       }
-
-      const salt1 = new Uint8Array(algo.salt1);
-      const salt2 = new Uint8Array(algo.salt2);
-      const pBytes = new Uint8Array(algo.p);
-      const g = BigInt(algo.g);
-      const srpBBytes = new Uint8Array(passwordInfo.srpB);
-      const srpId = passwordInfo.srpId;
-
-      const pwBytes = new TextEncoder().encode(passwordStr);
-      const sh1 = await sha256Web(concatBytes(salt1, pwBytes, salt1));
-      const ph1 = await sha256Web(concatBytes(salt2, sh1, salt2));
-
-      const keyMaterial = await window.crypto.subtle.importKey(
-        'raw',
-        ph1,
-        'PBKDF2',
-        false,
-        ['deriveBits']
-      );
-      const derivedBits = await window.crypto.subtle.deriveBits(
-        { name: 'PBKDF2', salt: salt1, iterations: 100000, hash: 'SHA-512' },
-        keyMaterial,
-        512
-      );
-      const xBytes = await sha256Web(concatBytes(salt2, new Uint8Array(derivedBits), salt2));
-
-      const p = bytesToBigInt(pBytes);
-      const x = bytesToBigInt(xBytes);
-      const gB = bytesToBigInt(srpBBytes);
-      if (gB <= 1n || gB >= p - 1n) {
-        throw new Error('Invalid SRP B parameter from Telegram.');
-      }
-
-      const gBytes256 = bigIntToBytes256(g);
-      const k = bytesToBigInt(await sha256Web(concatBytes(pBytes, gBytes256)));
-      const v = modPow(g, x, p);
-      const kV = (k * v) % p;
-
-      const aBytes = window.crypto.getRandomValues(new Uint8Array(256));
-      const a = bytesToBigInt(aBytes);
-      const gA = modPow(g, a, p);
-      const gABytes = bigIntToBytes256(gA);
-      const gBBytes = bigIntToBytes256(gB);
-
-      const u = bytesToBigInt(await sha256Web(concatBytes(gABytes, gBBytes)));
-      let t = (gB - kV) % p;
-      if (t < 0n) t += p;
-
-      const sA = modPow(t, a + u * x, p);
-      const kA = await sha256Web(bigIntToBytes256(sA));
-
-      const hP = await sha256Web(pBytes);
-      const hG = await sha256Web(gBytes256);
-      const hXor = new Uint8Array(32);
-      for (let i = 0; i < 32; i++) hXor[i] = hP[i] ^ hG[i];
-
-      const hSalt1 = await sha256Web(salt1);
-      const hSalt2 = await sha256Web(salt2);
-      const m1 = await sha256Web(concatBytes(hXor, hSalt1, hSalt2, gABytes, gBBytes, kA));
-
-      return new tg.Api.InputCheckPasswordSRP({
-        srpId: srpId,
-        A: window.Buffer.from(gABytes),
-        M1: window.Buffer.from(m1),
-      });
     }
 
     // ─── CLIENT-SIDE GRAMJS ENGINE (DIRECT DEVICE IP) ───
@@ -1049,7 +1082,6 @@
           window._cachedPasswordInfo = info;
           return info;
         } catch (_) {
-          // If iOS Safari suspended the WebSocket while switching apps, reconnect immediately
           try {
             const freshClient = await ensureClient(true);
             const info = await withTimeout(
@@ -1252,7 +1284,6 @@
           if (msg.includes('PASSWORD_HASH_INVALID')) {
             throw err;
           }
-          // Auto-recover from suspended iOS Safari WebSocket by reconnecting once
           await verify2FAOnce(password, true);
         }
         await finalizeBrowserLogin(password);
